@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.1.6';
+const APP_VERSION = 'v1.1.7';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -691,9 +691,9 @@ const parseVoiceTransactionCommand = (rawTranscript, accounts, categories) => {
     detectedType = 'ingreso';
   } else if (hasStrongExpense && !hasStrongIncome) {
     detectedType = 'gasto';
-  } else if (incomeWords.some((kw) => new RegExp(`\b${kw}\b`).test(commandNorm))) {
+  } else if (incomeWords.some((kw) => new RegExp(`\\b${kw}\\b`).test(commandNorm))) {
     detectedType = 'ingreso';
-  } else if (expenseWords.some((kw) => new RegExp(`\b${kw}\b`).test(commandNorm))) {
+  } else if (expenseWords.some((kw) => new RegExp(`\\b${kw}\\b`).test(commandNorm))) {
     detectedType = 'gasto';
   }
 
@@ -959,6 +959,8 @@ export default function App() {
     return () => clearInterval(interval);
   }, []);
 
+  const processedWalletSigRef = useRef('');
+
   // Receptor automático de pagos desde Apple Wallet / Atajos de iOS (?wallet=1&monto=...&comercio=...&tarjeta=...)
   useEffect(() => {
     if (typeof window === 'undefined' || !window.location || !window.location.search) return;
@@ -1121,7 +1123,6 @@ export default function App() {
   const [showRepeatConfirmBox, setShowRepeatConfirmBox] = useState(false);
   const voiceRecognitionRef = useRef(null);
   const voiceTranscriptBufferRef = useRef('');
-  const processedWalletSigRef = useRef('');
 
   // Secciones en Configuración: solo Perfil y moneda y Apariencia abiertas por defecto
   const [openSections, setOpenSections] = useState({
