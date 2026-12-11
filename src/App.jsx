@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.1.9';
+const APP_VERSION = 'v1.2.0';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -19,6 +19,7 @@ const LEGACY_STORAGE_KEYS = [
 const DEFAULT_DATA = {
   userName: '',
   theme: 'dark', // 'dark' | 'light' | 'system'
+  animationsEnabled: true,
   currency: 'COP', // 'COP' | 'USD' | 'EUR' | 'MXN' | 'GBP'
   accounts: [],
   categories: [],
@@ -122,7 +123,26 @@ const formatMoneyByCurrency = (value, currency = 'COP') => {
 };
 
 const parseMoneyInput = (str) => {
-  const cleaned = String(str).replace(/[^\d]/g, '');
+  if (typeof str === 'number') return Number.isFinite(str) ? Math.round(str) : 0;
+  let raw = String(str || '').replace(/[^\d.,]/g, '').trim();
+  if (!raw) return 0;
+
+  if (/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(raw)) {
+    raw = raw.split(',')[0].replace(/\./g, '');
+    return Number(raw) || 0;
+  }
+
+  if (/^\d+,\d{1,2}$/.test(raw)) {
+    raw = raw.split(',')[0];
+    return Number(raw) || 0;
+  }
+
+  if (/^\d{1,3}(,\d{3})+\.\d{1,2}$/.test(raw)) {
+    raw = raw.split('.')[0].replace(/,/g, '');
+    return Number(raw) || 0;
+  }
+
+  const cleaned = raw.replace(/[^\d]/g, '');
   return cleaned ? Number(cleaned) : 0;
 };
 
@@ -791,11 +811,28 @@ const parseVoiceTransactionCommand = (rawTranscript, accounts, categories) => {
 const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
   if (!searchStr || typeof URLSearchParams === 'undefined') return null;
   const params = new URLSearchParams(searchStr);
-  const isEmailFlag = params.get('correo') === '1' || params.get('email') === '1' || params.get('source') === 'correo';
+  const isSmsFlag = params.get('sms') === '1' || params.get('source') === 'sms';
+  const isEmailFlag =
+    isSmsFlag ||
+    params.get('correo') === '1' ||
+    params.get('email') === '1' ||
+    params.get('source') === 'correo';
+
+  const rawSmsText = (
+    params.get('texto') ||
+    params.get('mensaje') ||
+    params.get('sms_text') ||
+    ''
+  ).trim();
+
+  const isWalletOnly =
+    !isEmailFlag &&
+    (params.get('wallet') === '1' || params.get('wallet') === 'true');
+
   const isWalletFlag =
     isEmailFlag ||
-    params.get('wallet') === '1' ||
-    params.get('wallet') === 'true' ||
+    isWalletOnly ||
+    Boolean(rawSmsText) ||
     params.has('monto') ||
     params.has('amount') ||
     params.has('comercio') ||
@@ -806,11 +843,23 @@ const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
 
   if (!isWalletFlag) return null;
 
-  const rawAmount = params.get('monto') || params.get('amount') || params.get('valor') || '';
+  if (
+    rawSmsText &&
+    /(no fue posible conectarla|registro de tu llave|bolsillo guardar)/i.test(rawSmsText)
+  ) {
+    return null;
+  }
+
+  let rawAmount = params.get('monto') || params.get('amount') || params.get('valor') || '';
+  if (!rawAmount && rawSmsText) {
+    const mAmt = rawSmsText.match(/\$\s*([\d.,]+)/);
+    if (mAmt) rawAmount = mAmt[1];
+  }
+
   const amount = parseMoneyInput(rawAmount);
   if (!amount || amount <= 0) return null;
 
-  const rawMerchant = (
+  let rawMerchant = (
     params.get('comercio') ||
     params.get('merchant') ||
     params.get('asunto') ||
@@ -819,25 +868,45 @@ const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
     ''
   ).trim();
 
+  if (!rawMerchant && rawSmsText) {
+    const mCompra = rawSmsText.match(/Compraste\s+\$[\d.,]+\s+en\s+(.+?)\s+con\s+tu/i);
+    if (mCompra) {
+      rawMerchant = mCompra[1].trim();
+    } else if (/por codigo QR/i.test(rawSmsText)) {
+      rawMerchant = 'Pago QR';
+    } else if (/Transferiste/i.test(rawSmsText)) {
+      rawMerchant = 'Transferencia enviada';
+    } else if (/recibiste una transferencia/i.test(rawSmsText)) {
+      const mRem = rawSmsText.match(/transferencia de\s+(.+?)\s+por\s+\$/i);
+      rawMerchant = mRem ? `De ${mRem[1].trim()}` : 'Transferencia recibida';
+    }
+  }
+
   const rawCard = (
     params.get('tarjeta') ||
     params.get('card') ||
     params.get('banco') ||
     params.get('cuenta') ||
     params.get('account') ||
-    ''
+    (rawSmsText ? 'Bancolombia' : '')
   ).trim();
 
   const rawType = normalizeSearchText(params.get('tipo') || params.get('type') || '');
-  const normSubject = normalizeSearchText(`${rawMerchant} ${rawCard}`);
-  const looksLikeIncomeFromText =
-    rawType === 'ingreso' ||
-    rawType === 'income' ||
-    rawType === 'credito' ||
-    rawType === 'credit' ||
-    (!rawType && isEmailFlag && /(recib|abono|consign|transferencia recibida|ingreso|pago recibido)/i.test(normSubject));
+  const normSubject = normalizeSearchText(`${rawSmsText} ${rawMerchant} ${rawCard}`);
 
-  const txType = looksLikeIncomeFromText ? 'ingreso' : 'gasto';
+  let txType = 'gasto';
+  if (!isWalletOnly) {
+    const looksLikeIncome =
+      rawType === 'ingreso' ||
+      rawType === 'income' ||
+      rawType === 'credito' ||
+      rawType === 'credit' ||
+      (!rawType &&
+        /(recibiste una transferencia|recib|abono|consign|transferencia recibida|ingreso|pago recibido)/i.test(
+          normSubject
+        ));
+    txType = looksLikeIncome ? 'ingreso' : 'gasto';
+  }
 
   const combinedText = `${rawMerchant} ${rawCard}`.trim();
   const combinedNorm = normalizeSearchText(combinedText);
@@ -891,12 +960,12 @@ const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
     }
   }
 
-  // Deduplicar si el mismo evento Wallet ya se procesó en los últimos 10 segundos (evita duplicados al recargar)
   const signature = `${txType}|${amount}|${rawMerchant}|${rawCard}`;
 
   return {
     signature,
-    sourceLabel: isEmailFlag ? 'Correo bancario' : 'Apple Wallet',
+    sourceLabel:
+      isSmsFlag || rawSmsText ? 'Mensaje SMS' : isEmailFlag ? 'Correo bancario' : 'Apple Wallet',
     type: txType,
     amount,
     merchant: rawMerchant,
@@ -1043,7 +1112,16 @@ function ArtPayMainApp() {
 
   const processedWalletSigRef = useRef('');
 
-  // Receptor automático de pagos desde Apple Wallet / Atajos de iOS (?wallet=1&monto=...&comercio=...&tarjeta=...)
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle(
+        'animations-off',
+        data.animationsEnabled === false
+      );
+    }
+  }, [data.animationsEnabled]);
+
+  // Receptor automático de pagos desde Apple Wallet, SMS o Correo de iOS
   useEffect(() => {
     if (typeof window === 'undefined' || !window.location || !window.location.search) return;
     const parsedWallet = parseAppleWalletUrlParams(
@@ -1055,17 +1133,38 @@ function ArtPayMainApp() {
     if (processedWalletSigRef.current === parsedWallet.signature) return;
     processedWalletSigRef.current = parsedWallet.signature;
 
+    let didApply = false;
     setData((prev) => {
       if (prev.accounts.length === 0) return prev;
       const targetAcc = parsedWallet.account || prev.accounts[0];
       const amt = Number(parsedWallet.amount) || 0;
       if (!targetAcc || amt <= 0) return prev;
 
+      const nowMs = Date.now();
+      const isDuplicateRecent = prev.transactions.some((tx) => {
+        const txTime = new Date(tx.date).getTime();
+        return (
+          tx.type === parsedWallet.type &&
+          Number(tx.amount) === amt &&
+          Number.isFinite(txTime) &&
+          Math.abs(nowMs - txTime) < 3 * 60 * 1000
+        );
+      });
+      if (isDuplicateRecent) return prev;
+
+      didApply = true;
       const updatedAccounts = prev.accounts.map((acc) => {
         if (acc.id !== targetAcc.id) return acc;
         const delta = parsedWallet.type === 'ingreso' ? amt : -amt;
         return { ...acc, balance: Math.max(0, (Number(acc.balance) || 0) + delta) };
       });
+
+      const prefix =
+        parsedWallet.sourceLabel === 'Mensaje SMS'
+          ? 'SMS'
+          : parsedWallet.sourceLabel === 'Correo bancario'
+          ? 'Correo'
+          : 'Wallet';
 
       const walletTx = {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1076,9 +1175,7 @@ function ArtPayMainApp() {
         categoryName: parsedWallet.category ? parsedWallet.category.name : 'General',
         subcategoryName: parsedWallet.subcategory || '',
         categoryIcon: parsedWallet.category ? parsedWallet.category.icon || 'none' : 'none',
-        note: parsedWallet.merchant
-          ? `${parsedWallet.sourceLabel === 'Correo bancario' ? 'Correo' : 'Wallet'}: ${parsedWallet.merchant}`
-          : parsedWallet.sourceLabel,
+        note: parsedWallet.merchant ? `${prefix}: ${parsedWallet.merchant}` : parsedWallet.sourceLabel,
         location: null,
         date: new Date().toISOString(),
       };
@@ -1090,12 +1187,17 @@ function ArtPayMainApp() {
       };
     });
 
-    setCelebrationBanner(
-      `${parsedWallet.sourceLabel}: ${parsedWallet.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(parsedWallet.amount, currency)}${
-        parsedWallet.merchant ? ` • ${parsedWallet.merchant}` : ''
-      }`
-    );
-    setTimeout(() => setCelebrationBanner(''), 4500);
+    if (didApply) {
+      setCelebrationBanner({
+        type: parsedWallet.type,
+        text: `${parsedWallet.sourceLabel}: ${
+          parsedWallet.type === 'ingreso' ? '+' : '-'
+        }${formatMoneyByCurrency(parsedWallet.amount, currency)}${
+          parsedWallet.merchant ? ` • ${parsedWallet.merchant}` : ''
+        }`,
+      });
+      setTimeout(() => setCelebrationBanner(null), 4500);
+    }
 
     try {
       const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
@@ -1136,7 +1238,7 @@ function ArtPayMainApp() {
   // Vista/modal de PDF con botón para regresar
   const [showPdfPreviewModal, setShowPdfPreviewModal] = useState(false);
 
-  const [celebrationBanner, setCelebrationBanner] = useState('');
+  const [celebrationBanner, setCelebrationBanner] = useState(null);
   const [noAccountAlert, setNoAccountAlert] = useState(false);
 
   // Confirmaciones obligatorias
@@ -1638,8 +1740,8 @@ function ArtPayMainApp() {
 
     if (remainingDebt === 0) {
       setShowDebtSectionModal(false);
-      setCelebrationBanner(`¡Bien hecho! Una deuda menos: "${paidDebtName}" quedó saldada.`);
-      setTimeout(() => setCelebrationBanner(''), 4500);
+      setCelebrationBanner({ type: 'ingreso', text: `¡Bien hecho! Una deuda menos: "${paidDebtName}" quedó saldada.` });
+      setTimeout(() => setCelebrationBanner(null), 4500);
     }
   };
 
@@ -1972,8 +2074,8 @@ function ArtPayMainApp() {
     }));
     setSubToChargeConfirm(null);
     setSubError('');
-    setCelebrationBanner(`"${sub.name}" pasó a Deudas por ${formatMoneyByCurrency(price, currency)}.`);
-    setTimeout(() => setCelebrationBanner(''), 4500);
+    setCelebrationBanner({ type: 'ingreso', text: `"${sub.name}" pasó a Deudas por ${formatMoneyByCurrency(price, currency)}.` });
+    setTimeout(() => setCelebrationBanner(null), 4500);
   };
 
   const executeChargeSubscription = (sub) => {
@@ -2285,10 +2387,11 @@ function ArtPayMainApp() {
     }));
 
     closeTransactionModal();
-    setCelebrationBanner(
-      `Repetido: ${repeatedTx.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amt, currency)} (${repeatedTx.categoryName})`
-    );
-    setTimeout(() => setCelebrationBanner(''), 3500);
+    setCelebrationBanner({
+      type: repeatedTx.type,
+      text: `Repetido: ${repeatedTx.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amt, currency)} (${repeatedTx.categoryName})`,
+    });
+    setTimeout(() => setCelebrationBanner(null), 3500);
   };
 
   const handleToggleVoiceCommand = () => {
@@ -2461,8 +2564,8 @@ function ArtPayMainApp() {
       if (geoRes.ok) {
         capturedLoc = geoRes.location;
       } else {
-        setCelebrationBanner(`${geoRes.error} El movimiento se guardó sin ubicación.`);
-        setTimeout(() => setCelebrationBanner(''), 4500);
+        setCelebrationBanner({ type: 'gasto', text: `${geoRes.error} El movimiento se guardó sin ubicación.` });
+        setTimeout(() => setCelebrationBanner(null), 4500);
       }
     }
 
@@ -3617,16 +3720,19 @@ endstream`;
               <div
                 className="ios-screen-enter"
                 style={{
-                  backgroundColor: theme.successBg,
-                  border: `1.5px solid ${theme.success}`,
-                  color: theme.success,
+                  backgroundColor:
+                    celebrationBanner.type === 'gasto' ? theme.dangerBg : theme.successBg,
+                  border: `1.5px solid ${
+                    celebrationBanner.type === 'gasto' ? theme.danger : theme.success
+                  }`,
+                  color: celebrationBanner.type === 'gasto' ? theme.danger : theme.success,
                   borderRadius: '14px',
                   padding: '12px 14px',
                   fontSize: '13px',
                   fontWeight: 700,
                 }}
               >
-                {celebrationBanner}
+                {celebrationBanner.text}
               </div>
             )}
 
@@ -5861,6 +5967,28 @@ endstream`;
                         </button>
                       );
                     })}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setData((prev) => ({
+                          ...prev,
+                          animationsEnabled: prev.animationsEnabled === false ? true : false,
+                        }))
+                      }
+                      style={{
+                        gridColumn: '1 / -1',
+                        padding: '10px 12px',
+                        borderRadius: '12px',
+                        border: `1px solid ${theme.border}`,
+                        backgroundColor: theme.cardSubtle,
+                        color: theme.textPrimary,
+                        fontWeight: 700,
+                        fontSize: '12px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      Animaciones extra: {data.animationsEnabled === false ? 'Apagadas (toca para activar)' : 'Activadas (toca para apagar)'}
+                    </button>
                   </div>
                 </div>
               </div>
