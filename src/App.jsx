@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.2.3';
+const APP_VERSION = 'v1.2.5';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -2137,6 +2137,9 @@ function ArtPayMainApp() {
     );
 
     const newTx = {
+      subscriptionId: sub.id,
+      prevNextDueDate: sub.nextDueDate || '',
+      prevLastChargedMonth: sub.lastChargedMonth || '',
       id: Date.now().toString(),
       type: 'gasto',
       amount: price,
@@ -2312,13 +2315,6 @@ function ArtPayMainApp() {
     setVoiceFallbackDraft('');
     setShowRepeatConfirmBox(false);
     setShowTxModal(true);
-    triggerFx({
-      kind: 'openTx',
-      title: 'Nuevo movimiento',
-      amountText: 'Listo para registrar',
-      subtitle: 'Elige gasto o ingreso, el valor y tu cuenta',
-      duration: 1050,
-    });
   };
 
   const applyParsedVoicePhrase = useCallback(
@@ -2684,15 +2680,42 @@ function ArtPayMainApp() {
       });
     }
 
+    let restoredSubscriptions = data.subscriptions;
+    let revertedSubName = '';
+    if (tx.subscriptionId) {
+      restoredSubscriptions = data.subscriptions.map((s) => {
+        if (s.id !== tx.subscriptionId) return s;
+        revertedSubName = s.name || 'Suscripción';
+        return {
+          ...s,
+          nextDueDate: Object.prototype.hasOwnProperty.call(tx, 'prevNextDueDate')
+            ? tx.prevNextDueDate
+            : s.nextDueDate,
+          lastChargedMonth: Object.prototype.hasOwnProperty.call(tx, 'prevLastChargedMonth')
+            ? tx.prevLastChargedMonth
+            : '',
+        };
+      });
+    }
+
     setData((prev) => ({
       ...prev,
       accounts: restoredAccounts,
+      subscriptions: restoredSubscriptions,
       transactions: prev.transactions.filter((t) => t.id !== tx.id),
     }));
     if (selectedTxDetail?.id === tx.id) {
       setSelectedTxDetail(null);
     }
     setTxToDelete(null);
+
+    if (revertedSubName) {
+      setCelebrationBanner({
+        type: 'gasto',
+        text: `Cobro eliminado: "${revertedSubName}" volvió a su fecha de cobro pendiente.`,
+      });
+      setTimeout(() => setCelebrationBanner(null), 4000);
+    }
   };
 
   const groupTransactionsByDay = useCallback((txList) => {
