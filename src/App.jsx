@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.1.8';
+const APP_VERSION = 'v1.1.9';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -907,7 +907,86 @@ const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
   };
 };
 
+class ArtPayErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div
+          style={{
+            minHeight: '100dvh',
+            backgroundColor: '#040507',
+            color: '#FFFFFF',
+            padding: '24px',
+            fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            gap: '14px',
+          }}
+        >
+          <div style={{ fontSize: '18px', fontWeight: 800, color: '#F87171' }}>
+            Se produjo un error al cargar ArtPay
+          </div>
+          <div
+            style={{
+              backgroundColor: '#12151B',
+              border: '1px solid rgba(255,255,255,0.16)',
+              borderRadius: '12px',
+              padding: '12px',
+              fontSize: '12px',
+              color: '#E2E8F0',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+            }}
+          >
+            {String(this.state.error && (this.state.error.stack || this.state.error.message || this.state.error))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ error: null });
+              if (typeof window !== 'undefined' && window.location) {
+                window.location.reload();
+              }
+            }}
+            style={{
+              padding: '12px 16px',
+              borderRadius: '12px',
+              border: 'none',
+              backgroundColor: '#2563EB',
+              color: '#FFFFFF',
+              fontSize: '14px',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            Recargar aplicación
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
+  return (
+    <ArtPayErrorBoundary>
+      <ArtPayMainApp />
+    </ArtPayErrorBoundary>
+  );
+}
+
+function ArtPayMainApp() {
   const [data, setData] = useState(() => {
     try {
       const directSaved = localStorage.getItem(STORAGE_KEY);
@@ -928,14 +1007,14 @@ export default function App() {
     return { ...DEFAULT_DATA, firstOpenedAt: new Date().toISOString() };
   });
 
-  const isDark = data.theme === 'system' ? systemPrefersDark : data.theme === 'dark';
-  const currency = data.currency || 'COP';
-
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : true
   );
+
+  const isDark = data.theme === 'system' ? systemPrefersDark : data.theme === 'dark';
+  const currency = data.currency || 'COP';
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
