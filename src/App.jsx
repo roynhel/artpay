@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.2.2';
+const APP_VERSION = 'v1.2.3';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -1664,6 +1664,8 @@ function ArtPayMainApp() {
       amount: amt,
       accountId: fromAcc.id,
       accountName: `${fromAcc.name} → ${toAcc.name}`,
+      transferFromId: fromAcc.id,
+      transferToId: toAcc.id,
       categoryName: 'Transferencia entre cuentas',
       subcategoryName: '',
       categoryIcon: 'none',
@@ -1679,11 +1681,11 @@ function ArtPayMainApp() {
     }));
     triggerFx({
       kind: 'transfer',
-      title: 'Transferencia completada',
+      title: 'Transferencia directa',
       amountText: formatMoneyByCurrency(amt, currency),
       fromName: fromAcc.name,
       toName: toAcc.name,
-      duration: 1850,
+      duration: 1400,
     });
     setShowTransferModal(false);
   };
@@ -2310,6 +2312,13 @@ function ArtPayMainApp() {
     setVoiceFallbackDraft('');
     setShowRepeatConfirmBox(false);
     setShowTxModal(true);
+    triggerFx({
+      kind: 'openTx',
+      title: 'Nuevo movimiento',
+      amountText: 'Listo para registrar',
+      subtitle: 'Elige gasto o ingreso, el valor y tu cuenta',
+      duration: 1050,
+    });
   };
 
   const applyParsedVoicePhrase = useCallback(
@@ -2641,17 +2650,39 @@ function ArtPayMainApp() {
 
     setTxSavingLocation(false);
     setTxLocationStatus('');
+    triggerFx({
+      kind: snapType === 'ingreso' ? 'income' : 'expense',
+      title: snapType === 'ingreso' ? 'Ingreso sumado' : 'Gasto registrado',
+      amountText: `${snapType === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amount, currency)}`,
+      subtitle: `${snapCategoryName}${snapSubcategoryName ? ` • ${snapSubcategoryName}` : ''} (${(accountObj?.name || data.accounts[0]?.name || 'Cuenta')})`,
+      duration: 1650,
+    });
     setShowTxModal(false);
   };
 
   const confirmDeleteTransaction = () => {
     if (!txToDelete) return;
     const tx = txToDelete;
-    const restoredAccounts = data.accounts.map((acc) => {
-      if (acc.id !== tx.accountId) return acc;
-      const delta = tx.type === 'ingreso' ? -Number(tx.amount) : Number(tx.amount);
-      return { ...acc, balance: Math.max(0, (Number(acc.balance) || 0) + delta) };
-    });
+
+    let restoredAccounts = data.accounts;
+    if (tx.type === 'transferencia' && tx.transferFromId && tx.transferToId) {
+      const amt = Number(tx.amount) || 0;
+      restoredAccounts = data.accounts.map((acc) => {
+        if (acc.id === tx.transferFromId) {
+          return { ...acc, balance: (Number(acc.balance) || 0) + amt };
+        }
+        if (acc.id === tx.transferToId) {
+          return { ...acc, balance: Math.max(0, (Number(acc.balance) || 0) - amt) };
+        }
+        return acc;
+      });
+    } else {
+      restoredAccounts = data.accounts.map((acc) => {
+        if (acc.id !== tx.accountId) return acc;
+        const delta = tx.type === 'ingreso' ? -Number(tx.amount) : Number(tx.amount);
+        return { ...acc, balance: Math.max(0, (Number(acc.balance) || 0) + delta) };
+      });
+    }
 
     setData((prev) => ({
       ...prev,
@@ -2933,6 +2964,13 @@ endstream`;
     setData((prev) => ({ ...prev, wishes: [...prev.wishes, created] }));
     setWishName('');
     setWishPrice('');
+    triggerFx({
+      kind: 'wish',
+      title: 'Deseo agregado',
+      amountText: formatMoneyByCurrency(price, currency),
+      subtitle: created.name,
+      duration: 1450,
+    });
   };
 
   const handleUpdateWish = (id, patch) => {
@@ -3343,7 +3381,7 @@ endstream`;
                     {sign}
                     {renderMoney(tx.amount)}
                   </span>
-                  {!isTransfer && (
+                  {(
                     <button
                       type="button"
                       onClick={() => setTxToDelete(tx)}
@@ -3523,10 +3561,10 @@ endstream`;
           animation: fxCardSpring 0.48s ${iosEase} both;
         }
         .fx-transfer-packet {
-          animation: fxTransferPacket 1.15s ${iosEase} infinite;
+          animation: fxTransferPacket 1.15s ${iosEase} 1 forwards;
         }
         .fx-ripple-ring {
-          animation: fxRippleRing 1.1s ease-out infinite;
+          animation: fxRippleRing 1.05s ease-out 1 forwards;
         }
         .fx-particle {
           animation: fxParticleBurst 0.95s ${iosEase} forwards;
@@ -3564,6 +3602,23 @@ endstream`;
         .debt-row-anim {
           transition: transform 0.26s ${iosEase}, border-color 0.26s ${iosEase}, background-color 0.26s ${iosEase}, box-shadow 0.26s ${iosEase};
         }
+
+        @keyframes wishSubtlePulse {
+          0% { transform: scale(1); }
+          50% { transform: scale(1.008); }
+          100% { transform: scale(1); }
+        }
+        .wish-card-subtle {
+          transition: transform 0.34s cubic-bezier(0.25, 0.8, 0.25, 1),
+            opacity 0.28s ease,
+            border-color 0.28s ease,
+            box-shadow 0.32s ease;
+        }
+        .wish-card-dragging {
+          transform: scale(1.012) translateY(-2px);
+          box-shadow: 0 10px 22px rgba(37, 99, 235, 0.16);
+        }
+
         .debt-row-anim:active {
           transform: scale(0.975);
         }
@@ -5694,7 +5749,7 @@ endstream`;
                           flexDirection: 'column',
                           gap: '10px',
                           opacity: dragIndex === idx ? 0.72 : 1,
-                          transform: dragOverIndex === idx ? 'scale(1.015)' : 'scale(1)',
+                          transform: dragOverIndex === idx ? 'translateY(-2px) scale(1.008)' : 'scale(1)',
                           boxShadow:
                             idx === 0
                               ? '0 8px 22px rgba(245, 158, 11, 0.14)'
@@ -9875,6 +9930,7 @@ endstream`;
         const isCelebrate = fxOverlay.kind === 'celebrate';
         const isSubscription = fxOverlay.kind === 'subscription';
         const isWish = fxOverlay.kind === 'wish';
+        const isOpenTx = fxOverlay.kind === 'openTx';
 
         const mainAccent = isTransfer
           ? (isDark ? '#60A5FA' : '#2563EB')
@@ -9918,6 +9974,8 @@ endstream`;
           ? '★'
           : isSubscription
           ? '↻'
+          : isOpenTx
+          ? '✦'
           : '+';
 
         return (
