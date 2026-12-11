@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.2.1';
+const APP_VERSION = 'v1.2.2';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -2284,13 +2284,6 @@ function ArtPayMainApp() {
     setShowVoiceFallbackInput(false);
     setVoiceFallbackDraft('');
     setShowRepeatConfirmBox(false);
-    triggerFx({
-      kind: snapType === 'ingreso' ? 'income' : 'expense',
-      title: snapType === 'ingreso' ? 'Ingreso guardado' : 'Gasto guardado',
-      amountText: `${snapType === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amount, currency)}`,
-      subtitle: `${snapCategoryName}${snapSubcategoryName ? ` • ${snapSubcategoryName}` : ''}`,
-      duration: 1550,
-    });
     setShowTxModal(false);
   }, [stopVoiceListening]);
 
@@ -3940,8 +3933,8 @@ endstream`;
               )}
 
             {/* Cuadro Principal: Plata disponible */}
-              className="artpay-hero-shimmer"
             <section
+              className="artpay-hero-shimmer"
               style={{
                 background: theme.availableCard,
                 border: `1.5px solid ${theme.availableBorder}`,
@@ -9880,20 +9873,33 @@ endstream`;
         const isTransfer = fxOverlay.kind === 'transfer';
         const isExpense = fxOverlay.kind === 'expense';
         const isCelebrate = fxOverlay.kind === 'celebrate';
+        const isSubscription = fxOverlay.kind === 'subscription';
+        const isWish = fxOverlay.kind === 'wish';
+
         const mainAccent = isTransfer
-          ? '#60A5FA'
+          ? (isDark ? '#60A5FA' : '#2563EB')
           : isExpense
-          ? '#F87171'
-          : isCelebrate
-          ? '#FBBF24'
-          : '#34D399';
+          ? (isDark ? '#F87171' : '#DC2626')
+          : isCelebrate || isWish
+          ? (isDark ? '#FBBF24' : '#D97706')
+          : isSubscription
+          ? (isDark ? '#A78BFA' : '#7C3AED')
+          : (isDark ? '#34D399' : '#059669');
+
         const glowBg = isTransfer
-          ? 'rgba(37, 99, 235, 0.22)'
+          ? (isDark ? 'rgba(37, 99, 235, 0.24)' : 'rgba(37, 99, 235, 0.14)')
           : isExpense
-          ? 'rgba(239, 68, 68, 0.20)'
-          : isCelebrate
-          ? 'rgba(245, 158, 11, 0.24)'
-          : 'rgba(16, 185, 129, 0.22)';
+          ? (isDark ? 'rgba(239, 68, 68, 0.22)' : 'rgba(220, 38, 38, 0.14)')
+          : isCelebrate || isWish
+          ? (isDark ? 'rgba(245, 158, 11, 0.24)' : 'rgba(217, 119, 6, 0.15)')
+          : isSubscription
+          ? (isDark ? 'rgba(139, 92, 246, 0.22)' : 'rgba(124, 58, 237, 0.14)')
+          : (isDark ? 'rgba(16, 185, 129, 0.22)' : 'rgba(5, 150, 105, 0.14)');
+
+        const fromPillBg = isDark ? 'rgba(239, 68, 68, 0.16)' : 'rgba(220, 38, 38, 0.12)';
+        const fromPillColor = isDark ? '#F87171' : '#DC2626';
+        const toPillBg = isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(5, 150, 105, 0.12)';
+        const toPillColor = isDark ? '#34D399' : '#059669';
 
         const particles = [
           { tx: '-68px', ty: '-58px', delay: '0ms' },
@@ -9906,6 +9912,14 @@ endstream`;
           { tx: '0px', ty: '74px', delay: '80ms' },
         ];
 
+        const symbolChar = isExpense
+          ? '−'
+          : isCelebrate || isWish
+          ? '★'
+          : isSubscription
+          ? '↻'
+          : '+';
+
         return (
           <div
             onClick={() => setFxOverlay(null)}
@@ -9914,7 +9928,7 @@ endstream`;
               position: 'fixed',
               inset: 0,
               zIndex: 95,
-              backgroundColor: 'rgba(4, 6, 10, 0.62)',
+              backgroundColor: isDark ? 'rgba(4, 6, 10, 0.65)' : 'rgba(15, 23, 42, 0.35)',
               backdropFilter: 'blur(6px)',
               display: 'flex',
               alignItems: 'center',
@@ -9931,16 +9945,17 @@ endstream`;
                 maxWidth: '330px',
                 background: isDark
                   ? 'linear-gradient(180deg, #171C26 0%, #0B0E14 100%)'
-                  : 'linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%)',
+                  : 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%)',
                 border: `1.5px solid ${mainAccent}`,
                 borderRadius: '26px',
                 padding: '24px 20px',
                 textAlign: 'center',
-                boxShadow: `0 22px 48px rgba(0,0,0,0.55), 0 0 36px ${glowBg}`,
+                boxShadow: isDark
+                  ? `0 22px 48px rgba(0,0,0,0.6), 0 0 36px ${glowBg}`
+                  : `0 20px 44px rgba(15,23,42,0.18), 0 0 28px ${glowBg}`,
                 overflow: 'visible',
               }}
             >
-              {/* Partículas radiales */}
               {particles.map((pt, idx) => (
                 <span
                   key={idx}
@@ -9968,7 +9983,6 @@ endstream`;
                     {fxOverlay.title}
                   </div>
 
-                  {/* Flujo animado de cuenta origen a cuenta destino */}
                   <div
                     style={{
                       position: 'relative',
@@ -9985,9 +9999,9 @@ endstream`;
                         zIndex: 2,
                         padding: '8px 12px',
                         borderRadius: '12px',
-                        backgroundColor: 'rgba(239, 68, 68, 0.16)',
-                        border: '1px solid rgba(248, 113, 113, 0.45)',
-                        color: '#F87171',
+                        backgroundColor: fromPillBg,
+                        border: `1px solid ${fromPillColor}`,
+                        color: fromPillColor,
                         fontSize: '12px',
                         fontWeight: 800,
                         maxWidth: '112px',
@@ -9999,15 +10013,14 @@ endstream`;
                       {fxOverlay.fromName}
                     </div>
 
-                    {/* Riel luminoso y pulso viajando */}
                     <div
                       style={{
                         position: 'relative',
                         flex: 1,
                         height: '3px',
                         borderRadius: '999px',
-                        background: 'linear-gradient(90deg, #F87171 0%, #60A5FA 50%, #34D399 100%)',
-                        opacity: 0.55,
+                        background: `linear-gradient(90deg, ${fromPillColor} 0%, ${mainAccent} 50%, ${toPillColor} 100%)`,
+                        opacity: 0.65,
                       }}
                     >
                       <span
@@ -10018,8 +10031,8 @@ endstream`;
                           width: '14px',
                           height: '14px',
                           borderRadius: '50%',
-                          backgroundColor: '#60A5FA',
-                          boxShadow: '0 0 14px #60A5FA, 0 0 24px #3B82F6',
+                          backgroundColor: mainAccent,
+                          boxShadow: `0 0 14px ${mainAccent}`,
                         }}
                       />
                     </div>
@@ -10029,9 +10042,9 @@ endstream`;
                         zIndex: 2,
                         padding: '8px 12px',
                         borderRadius: '12px',
-                        backgroundColor: 'rgba(16, 185, 129, 0.16)',
-                        border: '1px solid rgba(52, 211, 153, 0.45)',
-                        color: '#34D399',
+                        backgroundColor: toPillBg,
+                        border: `1px solid ${toPillColor}`,
+                        color: toPillColor,
                         fontSize: '12px',
                         fontWeight: 800,
                         maxWidth: '112px',
@@ -10050,7 +10063,6 @@ endstream`;
                 </>
               ) : (
                 <>
-                  {/* Ícono central con onda expansiva */}
                   <div
                     style={{
                       position: 'relative',
@@ -10086,7 +10098,7 @@ endstream`;
                         justifyContent: 'center',
                       }}
                     >
-                      {isExpense ? '−' : isCelebrate ? '★' : '+'}
+                      {symbolChar}
                     </div>
                   </div>
 
