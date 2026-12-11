@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.2.0';
+const APP_VERSION = 'v1.2.1';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -1188,6 +1188,13 @@ function ArtPayMainApp() {
     });
 
     if (didApply) {
+      triggerFx({
+        kind: parsedWallet.type === 'ingreso' ? 'income' : 'expense',
+        title: parsedWallet.sourceLabel,
+        amountText: `${parsedWallet.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(parsedWallet.amount, currency)}`,
+        subtitle: parsedWallet.merchant || (parsedWallet.type === 'ingreso' ? 'Ingreso recibido' : 'Pago registrado'),
+        duration: 1650,
+      });
       setCelebrationBanner({
         type: parsedWallet.type,
         text: `${parsedWallet.sourceLabel}: ${
@@ -1239,6 +1246,18 @@ function ArtPayMainApp() {
   const [showPdfPreviewModal, setShowPdfPreviewModal] = useState(false);
 
   const [celebrationBanner, setCelebrationBanner] = useState(null);
+  // Efectos visuales cinematográficos (transferencias, ingresos, gastos, saldo de deuda)
+  const [fxOverlay, setFxOverlay] = useState(null);
+  const fxTimerRef = useRef(null);
+
+  const triggerFx = useCallback((payload) => {
+    if (data.animationsEnabled === false) return;
+    if (fxTimerRef.current) clearTimeout(fxTimerRef.current);
+    setFxOverlay({ ...payload, id: Date.now() + Math.random() });
+    fxTimerRef.current = setTimeout(() => {
+      setFxOverlay(null);
+    }, payload.duration || 1650);
+  }, [data.animationsEnabled]);
   const [noAccountAlert, setNoAccountAlert] = useState(false);
 
   // Confirmaciones obligatorias
@@ -1658,6 +1677,14 @@ function ArtPayMainApp() {
       accounts: updatedAccounts,
       transactions: [transferTx, ...prev.transactions].slice(0, 100),
     }));
+    triggerFx({
+      kind: 'transfer',
+      title: 'Transferencia completada',
+      amountText: formatMoneyByCurrency(amt, currency),
+      fromName: fromAcc.name,
+      toName: toAcc.name,
+      duration: 1850,
+    });
     setShowTransferModal(false);
   };
 
@@ -1738,6 +1765,13 @@ function ArtPayMainApp() {
     setDebtPayInput('');
     setDebtPayFeedback('');
 
+    triggerFx({
+      kind: remainingDebt === 0 ? 'celebrate' : 'expense',
+      title: remainingDebt === 0 ? '¡Deuda saldada!' : 'Abono registrado',
+      amountText: `-${formatMoneyByCurrency(actualPaid, currency)}`,
+      subtitle: remainingDebt === 0 ? `${paidDebtName} en $0` : `${paidDebtName} • Restan ${formatMoneyByCurrency(remainingDebt, currency)}`,
+      duration: remainingDebt === 0 ? 1900 : 1500,
+    });
     if (remainingDebt === 0) {
       setShowDebtSectionModal(false);
       setCelebrationBanner({ type: 'ingreso', text: `¡Bien hecho! Una deuda menos: "${paidDebtName}" quedó saldada.` });
@@ -2250,6 +2284,13 @@ function ArtPayMainApp() {
     setShowVoiceFallbackInput(false);
     setVoiceFallbackDraft('');
     setShowRepeatConfirmBox(false);
+    triggerFx({
+      kind: snapType === 'ingreso' ? 'income' : 'expense',
+      title: snapType === 'ingreso' ? 'Ingreso guardado' : 'Gasto guardado',
+      amountText: `${snapType === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amount, currency)}`,
+      subtitle: `${snapCategoryName}${snapSubcategoryName ? ` • ${snapSubcategoryName}` : ''}`,
+      duration: 1550,
+    });
     setShowTxModal(false);
   }, [stopVoiceListening]);
 
@@ -2386,6 +2427,13 @@ function ArtPayMainApp() {
       transactions: [repeatedTx, ...prev.transactions].slice(0, 100),
     }));
 
+    triggerFx({
+      kind: repeatedTx.type === 'ingreso' ? 'income' : 'expense',
+      title: repeatedTx.type === 'ingreso' ? 'Ingreso repetido' : 'Gasto repetido',
+      amountText: `${repeatedTx.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(amt, currency)}`,
+      subtitle: repeatedTx.categoryName,
+      duration: 1550,
+    });
     closeTransactionModal();
     setCelebrationBanner({
       type: repeatedTx.type,
@@ -3368,50 +3416,146 @@ endstream`;
     >
       <style>{`
         @keyframes iosTabEnter {
-          from {
+          0% {
             opacity: 0;
-            transform: translateY(10px) scale(0.99);
+            transform: translate3d(0, 16px, 0) scale(0.975);
+            filter: blur(4px);
           }
-          to {
+          100% {
             opacity: 1;
-            transform: translateY(0) scale(1);
+            transform: translate3d(0, 0, 0) scale(1);
+            filter: blur(0);
           }
         }
         @keyframes iosDrawerSlide {
-          from {
-            transform: translateX(-100%);
+          0% {
+            transform: translate3d(-100%, 0, 0);
+            opacity: 0.7;
           }
-          to {
-            transform: translateX(0);
+          100% {
+            transform: translate3d(0, 0, 0);
+            opacity: 1;
           }
         }
         @keyframes iosSheetSlide {
-          from {
-            transform: translateY(100%);
+          0% {
+            transform: translate3d(0, 100%, 0) scale(0.98);
           }
-          to {
-            transform: translateY(0);
+          75% {
+            transform: translate3d(0, -4px, 0) scale(1.003);
+          }
+          100% {
+            transform: translate3d(0, 0, 0) scale(1);
           }
         }
         @keyframes iosFadeBackdrop {
-          from { opacity: 0; }
-          to { opacity: 1; }
+          from { opacity: 0; backdrop-filter: blur(0px); }
+          to { opacity: 1; backdrop-filter: blur(6px); }
+        }
+        @keyframes fxCardSpring {
+          0% {
+            opacity: 0;
+            transform: translate3d(0, 26px, 0) scale(0.84);
+          }
+          58% {
+            opacity: 1;
+            transform: translate3d(0, -4px, 0) scale(1.03);
+          }
+          100% {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+          }
+        }
+        @keyframes fxTransferPacket {
+          0% {
+            left: 12%;
+            opacity: 0;
+            transform: translate(-50%, -50%) scale(0.5);
+          }
+          20% {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.15);
+          }
+          80% {
+            opacity: 1;
+            transform: translate(-50%, -50%) scale(1.05);
+          }
+          100% {
+            left: 88%;
+            opacity: 0;
+            transform: translate(-50%, -50%) scale(0.6);
+          }
+        }
+        @keyframes fxRippleRing {
+          0% {
+            transform: scale(0.65);
+            opacity: 0.85;
+          }
+          100% {
+            transform: scale(1.85);
+            opacity: 0;
+          }
+        }
+        @keyframes fxParticleBurst {
+          0% {
+            opacity: 1;
+            transform: translate3d(0, 0, 0) scale(1);
+          }
+          100% {
+            opacity: 0;
+            transform: translate3d(var(--tx, 0px), var(--ty, -60px), 0) scale(0.2);
+          }
+        }
+        @keyframes artpayShimmerSweep {
+          0% {
+            transform: translateX(-140%) skewX(-20deg);
+          }
+          100% {
+            transform: translateX(260%) skewX(-20deg);
+          }
         }
         .ios-screen-enter {
-          animation: iosTabEnter 0.34s ${iosEase};
+          animation: iosTabEnter 0.38s ${iosEase} both;
         }
         .ios-drawer-enter {
-          animation: iosDrawerSlide 0.32s ${iosEase};
+          animation: iosDrawerSlide 0.34s ${iosEase} both;
         }
         .ios-sheet-enter {
-          animation: iosSheetSlide 0.36s ${iosEase};
+          animation: iosSheetSlide 0.42s ${iosEase} both;
         }
         .ios-backdrop-enter {
-          animation: iosFadeBackdrop 0.28s ${iosEase};
+          animation: iosFadeBackdrop 0.28s ${iosEase} both;
+        }
+        .fx-card-spring {
+          animation: fxCardSpring 0.48s ${iosEase} both;
+        }
+        .fx-transfer-packet {
+          animation: fxTransferPacket 1.15s ${iosEase} infinite;
+        }
+        .fx-ripple-ring {
+          animation: fxRippleRing 1.1s ease-out infinite;
+        }
+        .fx-particle {
+          animation: fxParticleBurst 0.95s ${iosEase} forwards;
+        }
+        .artpay-hero-shimmer {
+          position: relative;
+          overflow: hidden;
+        }
+        .artpay-hero-shimmer::after {
+          content: '';
+          position: absolute;
+          top: 0;
+          left: 0;
+          width: 42%;
+          height: 100%;
+          background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+          animation: artpayShimmerSweep 4.8s ease-in-out infinite;
+          pointer-events: none;
         }
         .smooth-collapse {
           display: grid;
-          transition: grid-template-rows 0.34s ${iosEase}, opacity 0.28s ${iosEase};
+          transition: grid-template-rows 0.36s ${iosEase}, opacity 0.28s ${iosEase};
         }
         .smooth-collapse.open {
           grid-template-rows: 1fr;
@@ -3425,10 +3569,10 @@ endstream`;
           overflow: hidden;
         }
         .debt-row-anim {
-          transition: transform 0.24s ${iosEase}, border-color 0.24s ${iosEase}, background-color 0.24s ${iosEase}, box-shadow 0.24s ${iosEase};
+          transition: transform 0.26s ${iosEase}, border-color 0.26s ${iosEase}, background-color 0.26s ${iosEase}, box-shadow 0.26s ${iosEase};
         }
         .debt-row-anim:active {
-          transform: scale(0.985);
+          transform: scale(0.975);
         }
         @media print {
           body * {
@@ -3796,6 +3940,7 @@ endstream`;
               )}
 
             {/* Cuadro Principal: Plata disponible */}
+              className="artpay-hero-shimmer"
             <section
               style={{
                 background: theme.availableCard,
@@ -9729,6 +9874,239 @@ endstream`;
           </div>
         </div>
       )}
+
+      {/* ================= OVERLAY DE ANIMACIÓN CINEMATOGRÁFICA ================= */}
+      {fxOverlay && data.animationsEnabled !== false && (() => {
+        const isTransfer = fxOverlay.kind === 'transfer';
+        const isExpense = fxOverlay.kind === 'expense';
+        const isCelebrate = fxOverlay.kind === 'celebrate';
+        const mainAccent = isTransfer
+          ? '#60A5FA'
+          : isExpense
+          ? '#F87171'
+          : isCelebrate
+          ? '#FBBF24'
+          : '#34D399';
+        const glowBg = isTransfer
+          ? 'rgba(37, 99, 235, 0.22)'
+          : isExpense
+          ? 'rgba(239, 68, 68, 0.20)'
+          : isCelebrate
+          ? 'rgba(245, 158, 11, 0.24)'
+          : 'rgba(16, 185, 129, 0.22)';
+
+        const particles = [
+          { tx: '-68px', ty: '-58px', delay: '0ms' },
+          { tx: '68px', ty: '-56px', delay: '40ms' },
+          { tx: '-82px', ty: '14px', delay: '70ms' },
+          { tx: '82px', ty: '16px', delay: '90ms' },
+          { tx: '-42px', ty: '64px', delay: '50ms' },
+          { tx: '44px', ty: '62px', delay: '110ms' },
+          { tx: '0px', ty: '-78px', delay: '30ms' },
+          { tx: '0px', ty: '74px', delay: '80ms' },
+        ];
+
+        return (
+          <div
+            onClick={() => setFxOverlay(null)}
+            className="ios-backdrop-enter"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 95,
+              backgroundColor: 'rgba(4, 6, 10, 0.62)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '24px',
+            }}
+          >
+            <div
+              key={fxOverlay.id}
+              className="fx-card-spring"
+              style={{
+                position: 'relative',
+                width: '100%',
+                maxWidth: '330px',
+                background: isDark
+                  ? 'linear-gradient(180deg, #171C26 0%, #0B0E14 100%)'
+                  : 'linear-gradient(180deg, #FFFFFF 0%, #F1F5F9 100%)',
+                border: `1.5px solid ${mainAccent}`,
+                borderRadius: '26px',
+                padding: '24px 20px',
+                textAlign: 'center',
+                boxShadow: `0 22px 48px rgba(0,0,0,0.55), 0 0 36px ${glowBg}`,
+                overflow: 'visible',
+              }}
+            >
+              {/* Partículas radiales */}
+              {particles.map((pt, idx) => (
+                <span
+                  key={idx}
+                  className="fx-particle"
+                  style={{
+                    position: 'absolute',
+                    top: '44%',
+                    left: '50%',
+                    width: idx % 2 === 0 ? '8px' : '6px',
+                    height: idx % 2 === 0 ? '8px' : '6px',
+                    borderRadius: '50%',
+                    backgroundColor: mainAccent,
+                    boxShadow: `0 0 10px ${mainAccent}`,
+                    '--tx': pt.tx,
+                    '--ty': pt.ty,
+                    animationDelay: pt.delay,
+                    pointerEvents: 'none',
+                  }}
+                />
+              ))}
+
+              {isTransfer ? (
+                <>
+                  <div style={{ fontSize: '12px', fontWeight: 800, letterSpacing: '0.8px', textTransform: 'uppercase', color: mainAccent, marginBottom: '12px' }}>
+                    {fxOverlay.title}
+                  </div>
+
+                  {/* Flujo animado de cuenta origen a cuenta destino */}
+                  <div
+                    style={{
+                      position: 'relative',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      marginBottom: '14px',
+                      padding: '8px 4px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        zIndex: 2,
+                        padding: '8px 12px',
+                        borderRadius: '12px',
+                        backgroundColor: 'rgba(239, 68, 68, 0.16)',
+                        border: '1px solid rgba(248, 113, 113, 0.45)',
+                        color: '#F87171',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        maxWidth: '112px',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {fxOverlay.fromName}
+                    </div>
+
+                    {/* Riel luminoso y pulso viajando */}
+                    <div
+                      style={{
+                        position: 'relative',
+                        flex: 1,
+                        height: '3px',
+                        borderRadius: '999px',
+                        background: 'linear-gradient(90deg, #F87171 0%, #60A5FA 50%, #34D399 100%)',
+                        opacity: 0.55,
+                      }}
+                    >
+                      <span
+                        className="fx-transfer-packet"
+                        style={{
+                          position: 'absolute',
+                          top: '50%',
+                          width: '14px',
+                          height: '14px',
+                          borderRadius: '50%',
+                          backgroundColor: '#60A5FA',
+                          boxShadow: '0 0 14px #60A5FA, 0 0 24px #3B82F6',
+                        }}
+                      />
+                    </div>
+
+                    <div
+                      style={{
+                        zIndex: 2,
+                        padding: '8px 12px',
+                        borderRadius: '12px',
+                        backgroundColor: 'rgba(16, 185, 129, 0.16)',
+                        border: '1px solid rgba(52, 211, 153, 0.45)',
+                        color: '#34D399',
+                        fontSize: '12px',
+                        fontWeight: 800,
+                        maxWidth: '112px',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {fxOverlay.toName}
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: '26px', fontWeight: 900, color: theme.textPrimary, letterSpacing: '-0.6px' }}>
+                    {fxOverlay.amountText}
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Ícono central con onda expansiva */}
+                  <div
+                    style={{
+                      position: 'relative',
+                      width: '58px',
+                      height: '58px',
+                      margin: '0 auto 12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <span
+                      className="fx-ripple-ring"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        borderRadius: '50%',
+                        border: `2px solid ${mainAccent}`,
+                      }}
+                    />
+                    <div
+                      style={{
+                        width: '52px',
+                        height: '52px',
+                        borderRadius: '50%',
+                        backgroundColor: glowBg,
+                        border: `1.5px solid ${mainAccent}`,
+                        color: mainAccent,
+                        fontSize: '24px',
+                        fontWeight: 900,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      {isExpense ? '−' : isCelebrate ? '★' : '+'}
+                    </div>
+                  </div>
+
+                  <div style={{ fontSize: '12px', fontWeight: 800, letterSpacing: '0.7px', textTransform: 'uppercase', color: mainAccent, marginBottom: '4px' }}>
+                    {fxOverlay.title}
+                  </div>
+                  <div style={{ fontSize: '26px', fontWeight: 900, color: mainAccent, letterSpacing: '-0.6px', marginBottom: '4px' }}>
+                    {fxOverlay.amountText}
+                  </div>
+                  {fxOverlay.subtitle && (
+                    <div style={{ fontSize: '12px', fontWeight: 600, color: theme.textSecondary }}>
+                      {fxOverlay.subtitle}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ================= BARRA DE NAVEGACIÓN INFERIOR (5 PESTAÑAS PRINCIPALES) ================= */}
       <nav
