@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.1.4';
+const APP_VERSION = 'v1.1.6';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -195,6 +195,10 @@ const getStatsPeriodSubtitle = (period, dayKey) => {
     const startStr = startWeek.toLocaleDateString('es-CO', { day: 'numeric', month: 'long' });
     const endStr = baseDate.toLocaleDateString('es-CO', { day: 'numeric', month: 'long' });
     return `Semana del ${startStr} al ${endStr}`;
+  }
+
+  if (period === 'todo') {
+    return `Año ${baseDate.getFullYear()} • Acumulado total`;
   }
 
   const monthName = baseDate.toLocaleDateString('es-CO', { month: 'long' });
@@ -784,6 +788,125 @@ const parseVoiceTransactionCommand = (rawTranscript, accounts, categories) => {
   };
 };
 
+const parseAppleWalletUrlParams = (searchStr, accounts, categories) => {
+  if (!searchStr || typeof URLSearchParams === 'undefined') return null;
+  const params = new URLSearchParams(searchStr);
+  const isEmailFlag = params.get('correo') === '1' || params.get('email') === '1' || params.get('source') === 'correo';
+  const isWalletFlag =
+    isEmailFlag ||
+    params.get('wallet') === '1' ||
+    params.get('wallet') === 'true' ||
+    params.has('monto') ||
+    params.has('amount') ||
+    params.has('comercio') ||
+    params.has('merchant') ||
+    params.has('tarjeta') ||
+    params.has('card') ||
+    params.has('banco');
+
+  if (!isWalletFlag) return null;
+
+  const rawAmount = params.get('monto') || params.get('amount') || params.get('valor') || '';
+  const amount = parseMoneyInput(rawAmount);
+  if (!amount || amount <= 0) return null;
+
+  const rawMerchant = (
+    params.get('comercio') ||
+    params.get('merchant') ||
+    params.get('asunto') ||
+    params.get('nota') ||
+    params.get('note') ||
+    ''
+  ).trim();
+
+  const rawCard = (
+    params.get('tarjeta') ||
+    params.get('card') ||
+    params.get('banco') ||
+    params.get('cuenta') ||
+    params.get('account') ||
+    ''
+  ).trim();
+
+  const rawType = normalizeSearchText(params.get('tipo') || params.get('type') || '');
+  const normSubject = normalizeSearchText(`${rawMerchant} ${rawCard}`);
+  const looksLikeIncomeFromText =
+    rawType === 'ingreso' ||
+    rawType === 'income' ||
+    rawType === 'credito' ||
+    rawType === 'credit' ||
+    (!rawType && isEmailFlag && /(recib|abono|consign|transferencia recibida|ingreso|pago recibido)/i.test(normSubject));
+
+  const txType = looksLikeIncomeFromText ? 'ingreso' : 'gasto';
+
+  const combinedText = `${rawMerchant} ${rawCard}`.trim();
+  const combinedNorm = normalizeSearchText(combinedText);
+  const combinedTokens = combinedNorm.split(' ').filter(Boolean);
+
+  // Buscar cuenta coincidente con tarjeta/cuenta
+  let matchedAccount = null;
+  let bestAccScore = 0;
+  const cardNorm = normalizeSearchText(rawCard);
+  const cardTokens = cardNorm.split(' ').filter(Boolean);
+
+  for (let i = 0; i < (accounts || []).length; i += 1) {
+    const acc = accounts[i];
+    const sc =
+      (cardNorm ? scoreSpokenMatch(cardNorm, cardTokens, acc.name) : 0) ||
+      scoreSpokenMatch(combinedNorm, combinedTokens, acc.name);
+    if (sc > bestAccScore) {
+      bestAccScore = sc;
+      matchedAccount = acc;
+    }
+  }
+
+  // Buscar subcategoría o categoría coincidente con el nombre del comercio
+  let matchedCategory = null;
+  let matchedSubcategory = '';
+  let bestSubScore = 0;
+
+  for (let i = 0; i < (categories || []).length; i += 1) {
+    const cat = categories[i];
+    const subs = Array.isArray(cat.subcategories) ? cat.subcategories : [];
+    for (let j = 0; j < subs.length; j += 1) {
+      const sub = subs[j];
+      const sc = scoreSpokenMatch(combinedNorm, combinedTokens, sub);
+      if (sc > bestSubScore) {
+        bestSubScore = sc;
+        matchedCategory = cat;
+        matchedSubcategory = sub;
+      }
+    }
+  }
+
+  if (!matchedCategory) {
+    let bestCatScore = 0;
+    for (let i = 0; i < (categories || []).length; i += 1) {
+      const cat = categories[i];
+      const sc = scoreSpokenMatch(combinedNorm, combinedTokens, cat.name);
+      if (sc > bestCatScore) {
+        bestCatScore = sc;
+        matchedCategory = cat;
+      }
+    }
+  }
+
+  // Deduplicar si el mismo evento Wallet ya se procesó en los últimos 10 segundos (evita duplicados al recargar)
+  const signature = `${txType}|${amount}|${rawMerchant}|${rawCard}`;
+
+  return {
+    signature,
+    sourceLabel: isEmailFlag ? 'Correo bancario' : 'Apple Wallet',
+    type: txType,
+    amount,
+    merchant: rawMerchant,
+    card: rawCard,
+    account: matchedAccount,
+    category: matchedCategory,
+    subcategory: matchedSubcategory,
+  };
+};
+
 export default function App() {
   const [data, setData] = useState(() => {
     try {
@@ -835,6 +958,68 @@ export default function App() {
     const interval = setInterval(syncMidnight, 30000);
     return () => clearInterval(interval);
   }, []);
+
+  // Receptor automático de pagos desde Apple Wallet / Atajos de iOS (?wallet=1&monto=...&comercio=...&tarjeta=...)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location || !window.location.search) return;
+    const parsedWallet = parseAppleWalletUrlParams(
+      window.location.search,
+      data.accounts,
+      data.categories
+    );
+    if (!parsedWallet) return;
+    if (processedWalletSigRef.current === parsedWallet.signature) return;
+    processedWalletSigRef.current = parsedWallet.signature;
+
+    setData((prev) => {
+      if (prev.accounts.length === 0) return prev;
+      const targetAcc = parsedWallet.account || prev.accounts[0];
+      const amt = Number(parsedWallet.amount) || 0;
+      if (!targetAcc || amt <= 0) return prev;
+
+      const updatedAccounts = prev.accounts.map((acc) => {
+        if (acc.id !== targetAcc.id) return acc;
+        const delta = parsedWallet.type === 'ingreso' ? amt : -amt;
+        return { ...acc, balance: Math.max(0, (Number(acc.balance) || 0) + delta) };
+      });
+
+      const walletTx = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: parsedWallet.type,
+        amount: amt,
+        accountId: targetAcc.id,
+        accountName: targetAcc.name,
+        categoryName: parsedWallet.category ? parsedWallet.category.name : 'General',
+        subcategoryName: parsedWallet.subcategory || '',
+        categoryIcon: parsedWallet.category ? parsedWallet.category.icon || 'none' : 'none',
+        note: parsedWallet.merchant
+          ? `${parsedWallet.sourceLabel === 'Correo bancario' ? 'Correo' : 'Wallet'}: ${parsedWallet.merchant}`
+          : parsedWallet.sourceLabel,
+        location: null,
+        date: new Date().toISOString(),
+      };
+
+      return {
+        ...prev,
+        accounts: updatedAccounts,
+        transactions: [walletTx, ...prev.transactions].slice(0, 100),
+      };
+    });
+
+    setCelebrationBanner(
+      `${parsedWallet.sourceLabel}: ${parsedWallet.type === 'ingreso' ? '+' : '-'}${formatMoneyByCurrency(parsedWallet.amount, currency)}${
+        parsedWallet.merchant ? ` • ${parsedWallet.merchant}` : ''
+      }`
+    );
+    setTimeout(() => setCelebrationBanner(''), 4500);
+
+    try {
+      const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+      window.history.replaceState({}, document.title, cleanUrl);
+    } catch {
+      // Ignorar si replaceState no está disponible
+    }
+  }, [data.accounts, data.categories, currency]);
 
   // Pestañas: 'inicio' | 'movimientos' | 'estadisticas' | 'suscripciones' | 'deseos' | 'config'
   const [activeTab, setActiveTab] = useState('inicio');
@@ -936,6 +1121,7 @@ export default function App() {
   const [showRepeatConfirmBox, setShowRepeatConfirmBox] = useState(false);
   const voiceRecognitionRef = useRef(null);
   const voiceTranscriptBufferRef = useRef('');
+  const processedWalletSigRef = useRef('');
 
   // Secciones en Configuración: solo Perfil y moneda y Apariencia abiertas por defecto
   const [openSections, setOpenSections] = useState({
@@ -2725,13 +2911,17 @@ endstream`;
       const txTime = new Date(t.date).getTime();
       if (Number.isNaN(txTime)) continue;
 
-      const isSameDay = getLocalDayKey(new Date(t.date)) === currentDayKey;
+      const txDateObj = new Date(t.date);
+      const isSameDay = getLocalDayKey(txDateObj) === currentDayKey;
+      const isSameYear = txDateObj.getFullYear() === now.getFullYear();
       const inRange =
         statsPeriod === 'dia'
           ? isSameDay
           : statsPeriod === 'semana'
           ? txTime >= startOfWeek
-          : txTime >= startOfMonth;
+          : statsPeriod === 'mes'
+          ? txTime >= startOfMonth
+          : isSameYear;
 
       if (!inRange) continue;
 
@@ -3218,7 +3408,33 @@ endstream`;
             justifyContent: 'space-between',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '11px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              title="Abrir menú"
+              aria-label="Abrir menú"
+              style={{
+                width: '36px',
+                height: '36px',
+                borderRadius: '11px',
+                backgroundColor: theme.cardSubtle,
+                border: `1px solid ${theme.border}`,
+                color: theme.textPrimary,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round">
+                <line x1="4" y1="7" x2="20" y2="7" />
+                <line x1="4" y1="12" x2="20" y2="12" />
+                <line x1="4" y1="17" x2="20" y2="17" />
+              </svg>
+            </button>
+
             <button
               type="button"
               onClick={() => setDrawerOpen(true)}
@@ -3228,8 +3444,8 @@ endstream`;
                 border: '1px solid rgba(255,255,255,0.22)',
                 borderRadius: '11px',
                 background: 'none',
-                width: '38px',
-                height: '38px',
+                width: '36px',
+                height: '36px',
                 overflow: 'hidden',
                 cursor: 'pointer',
                 flexShrink: 0,
@@ -3944,11 +4160,12 @@ endstream`;
                   {statsPeriodSubtitle}
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '4px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
                 {[
                   { id: 'dia', label: 'Día' },
                   { id: 'semana', label: 'Semana' },
                   { id: 'mes', label: 'Mes' },
+                  { id: 'todo', label: 'Todo' },
                 ].map((p) => {
                   const active = statsPeriod === p.id;
                   return (
@@ -4023,6 +4240,158 @@ endstream`;
                   />
                 </div>
               </div>
+
+              {statsPeriod === 'todo' && (() => {
+                const currentYear = new Date().getFullYear();
+                const monthLabels = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+                const monthlyBuckets = monthLabels.map((lbl, mIdx) => ({
+                  label: lbl,
+                  monthIndex: mIdx,
+                  income: 0,
+                  expense: 0,
+                }));
+
+                for (let i = 0; i < data.transactions.length; i += 1) {
+                  const tx = data.transactions[i];
+                  if (!tx.date) continue;
+                  const dt = new Date(tx.date);
+                  if (Number.isNaN(dt.getTime()) || dt.getFullYear() !== currentYear) continue;
+                  const m = dt.getMonth();
+                  const amt = Number(tx.amount) || 0;
+                  if (tx.type === 'ingreso') monthlyBuckets[m].income += amt;
+                  else if (tx.type === 'gasto') monthlyBuckets[m].expense += amt;
+                }
+
+                const maxBarVal = Math.max(
+                  1,
+                  ...monthlyBuckets.map((b) => Math.max(b.income, b.expense))
+                );
+                const netYearBalance = totalAllIncomes - totalAllExpenses;
+
+                return (
+                  <div
+                    className="ios-screen-enter"
+                    style={{
+                      marginTop: '4px',
+                      paddingTop: '14px',
+                      borderTop: `1px solid ${theme.border}`,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
+                      <span style={{ fontSize: '13px', fontWeight: 800, color: theme.textPrimary }}>
+                        Diagrama de barras • {currentYear}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          backgroundColor: netYearBalance >= 0 ? theme.successBg : theme.dangerBg,
+                          color: netYearBalance >= 0 ? theme.success : theme.danger,
+                        }}
+                      >
+                        Balance año: {netYearBalance >= 0 ? '+' : ''}
+                        {renderMoney(netYearBalance)}
+                      </span>
+                    </div>
+
+                    {/* Gráfica de barras mensual (Ingresos vs Gastos de Ene a Dic) */}
+                    <div
+                      style={{
+                        backgroundColor: theme.cardSubtle,
+                        border: `1px solid ${theme.border}`,
+                        borderRadius: '14px',
+                        padding: '14px 8px 10px',
+                      }}
+                    >
+                      <div
+                        style={{
+                          height: '135px',
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(12, 1fr)',
+                          gap: '4px',
+                          alignItems: 'end',
+                        }}
+                      >
+                        {monthlyBuckets.map((b) => {
+                          const incPct = b.income > 0 ? Math.max(8, Math.round((b.income / maxBarVal) * 100)) : 3;
+                          const expPct = b.expense > 0 ? Math.max(8, Math.round((b.expense / maxBarVal) * 100)) : 3;
+                          const isCurrentMonth = new Date().getMonth() === b.monthIndex;
+
+                          return (
+                            <div
+                              key={b.label}
+                              title={`${b.label} ${currentYear} — Ingresos: ${formatMoneyByCurrency(b.income, currency)} | Gastos: ${formatMoneyByCurrency(b.expense, currency)}`}
+                              style={{
+                                height: '100%',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                justifyContent: 'flex-end',
+                                alignItems: 'center',
+                                gap: '5px',
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: '100%',
+                                  height: '112px',
+                                  display: 'flex',
+                                  alignItems: 'flex-end',
+                                  justifyContent: 'center',
+                                  gap: '2px',
+                                }}
+                              >
+                                <div
+                                  style={{
+                                    width: '44%',
+                                    height: `${incPct}%`,
+                                    borderRadius: '4px 4px 2px 2px',
+                                    backgroundColor: b.income > 0 ? theme.success : 'rgba(148, 163, 184, 0.2)',
+                                    transition: `height 0.55s ${iosEase}`,
+                                  }}
+                                />
+                                <div
+                                  style={{
+                                    width: '44%',
+                                    height: `${expPct}%`,
+                                    borderRadius: '4px 4px 2px 2px',
+                                    backgroundColor: b.expense > 0 ? theme.danger : 'rgba(148, 163, 184, 0.2)',
+                                    transition: `height 0.55s ${iosEase}`,
+                                  }}
+                                />
+                              </div>
+                              <span
+                                style={{
+                                  fontSize: '9px',
+                                  fontWeight: isCurrentMonth ? 800 : 600,
+                                  color: isCurrentMonth ? theme.accentBlueText : theme.textMuted,
+                                }}
+                              >
+                                {b.label}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', marginTop: '10px', fontSize: '11px', color: theme.textSecondary }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <span style={{ width: '9px', height: '9px', borderRadius: '3px', backgroundColor: theme.success }} />
+                          Ingresos
+                        </span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          <span style={{ width: '9px', height: '9px', borderRadius: '3px', backgroundColor: theme.danger }} />
+                          Gastos
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </section>
 
             {/* Comparador personalizado por categoría y subcategoría (minimizado por defecto) */}
@@ -4034,14 +4403,17 @@ endstream`;
 
               const periodTx = data.transactions.filter((t) => {
                 if (!t.date) return false;
-                const txTime = new Date(t.date).getTime();
+                const dt = new Date(t.date);
+                const txTime = dt.getTime();
                 if (Number.isNaN(txTime)) return false;
-                const isSameDay = getLocalDayKey(new Date(t.date)) === currentDayKey;
+                const isSameDay = getLocalDayKey(dt) === currentDayKey;
                 return statsPeriod === 'dia'
                   ? isSameDay
                   : statsPeriod === 'semana'
                   ? txTime >= startOfWeek
-                  : txTime >= startOfMonth;
+                  : statsPeriod === 'mes'
+                  ? txTime >= startOfMonth
+                  : dt.getFullYear() === now.getFullYear();
               });
 
               const activeCategoryNames = new Set(
@@ -4734,292 +5106,459 @@ endstream`;
           </div>
         )}
 
-        {/* ================= PESTAÑA DESEOS ================= */}
-        {activeTab === 'deseos' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-              <div>
-                <h2 style={{ fontSize: '19px', fontWeight: 700, margin: 0 }}>Lista de Deseos</h2>
-                <p style={{ fontSize: '12px', color: theme.textSecondary, margin: '3px 0 0' }}>
-                  Mantén presionado el agarre izquierdo para ordenar
-                </p>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                {data.wishes.length > 0 && (
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: '11px', color: theme.textMuted }}>Total estimado</div>
-                    <div style={{ fontSize: '14px', fontWeight: 700, color: theme.accentBlueText }}>
-                      {renderMoney(totalWishesValue)}
-                    </div>
-                  </div>
-                )}
+        {/* ================= PESTAÑA DESEOS (DISEÑO DINÁMICO Y PROGRESO VISUAL) ================= */}
+        {activeTab === 'deseos' && (() => {
+          const affordableCount = data.wishes.filter(
+            (w) => totalAvailable >= (Number(w.price) || 0) && (Number(w.price) || 0) > 0
+          ).length;
+          const overallProgressPct =
+            totalWishesValue > 0 ? Math.min(100, Math.round((totalAvailable / totalWishesValue) * 100)) : 0;
+
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                <div>
+                  <h2 style={{ fontSize: '20px', fontWeight: 800, margin: 0, letterSpacing: '-0.4px' }}>
+                    Lista de Deseos
+                  </h2>
+                  <p style={{ fontSize: '12px', color: theme.textSecondary, margin: '3px 0 0' }}>
+                    Ordena tus metas por prioridad y mira qué tan cerca estás
+                  </p>
+                </div>
                 {data.wishes.length > 0 && (
                   <button
                     type="button"
                     onClick={() => openOnlySectionInConfig('editarDeseos')}
                     style={{
-                      padding: '7px 11px',
-                      borderRadius: '10px',
+                      padding: '8px 12px',
+                      borderRadius: '11px',
                       border: `1px solid ${theme.borderStrong}`,
                       backgroundColor: theme.cardSolid,
                       color: theme.accentBlueText,
                       fontSize: '12px',
                       fontWeight: 700,
                       cursor: 'pointer',
+                      flexShrink: 0,
                     }}
                   >
-                    Editar en Config
+                    Editar
                   </button>
                 )}
               </div>
-            </div>
 
-            {wishFormAlert && (
-              <div
-                style={{
-                  backgroundColor: theme.dangerBg,
-                  border: `1px solid ${theme.danger}`,
-                  color: theme.danger,
-                  borderRadius: '12px',
-                  padding: '10px 12px',
-                  fontSize: '12px',
-                  fontWeight: 600,
-                }}
-              >
-                {wishFormAlert}
-              </div>
-            )}
-
-            <form
-              onSubmit={handleAddWish}
-              style={{
-                background: theme.card,
-                border: `1px solid ${theme.border}`,
-                borderRadius: '18px',
-                padding: '14px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-              }}
-            >
-              <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(0, 1fr)', gap: '8px' }}>
-                <input
-                  type="text"
-                  placeholder="Ej: Gafas"
-                  value={wishName}
-                  onChange={(e) => {
-                    setWishName(e.target.value);
-                    if (wishFormAlert) setWishFormAlert('');
+              {/* Tarjeta Hero de Metas y Progreso */}
+              {data.wishes.length > 0 && (
+                <section
+                  className="ios-screen-enter"
+                  style={{
+                    background: theme.availableCard,
+                    border: `1.5px solid ${theme.availableBorder}`,
+                    borderRadius: '20px',
+                    padding: '18px',
+                    boxShadow: theme.availableShadow,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px',
                   }}
-                  style={baseInputStyle}
-                />
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="Ej: 180.000"
-                  value={wishPrice}
-                  onChange={(e) => {
-                    setWishPrice(formatMoneyInput(e.target.value));
-                    if (wishFormAlert) setWishFormAlert('');
-                  }}
-                  style={baseInputStyle}
-                />
-              </div>
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                    <div>
+                      <div
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          letterSpacing: '0.8px',
+                          color: theme.availableLabelColor,
+                          textTransform: 'uppercase',
+                          marginBottom: '4px',
+                        }}
+                      >
+                        Meta total ({data.wishes.length} {data.wishes.length === 1 ? 'deseo' : 'deseos'})
+                      </div>
+                      {renderBigCurrencyAmount(totalWishesValue, 26)}
+                    </div>
 
-              <button
-                type="submit"
-                style={{
-                  width: '100%',
-                  padding: '12px',
-                  borderRadius: '12px',
-                  border: 'none',
-                  backgroundColor: theme.accentBlue,
-                  color: '#FFFFFF',
-                  fontSize: '14px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                + Agregar deseo
-              </button>
-            </form>
-
-            {data.wishes.length === 0 ? (
-              <div
-                style={{
-                  background: theme.card,
-                  border: `1.5px solid ${theme.accentBlue}`,
-                  borderRadius: '16px',
-                  padding: '16px',
-                  color: theme.textSecondary,
-                  fontSize: '12px',
-                  lineHeight: 1.45,
-                }}
-              >
-                <div style={{ fontSize: '14px', fontWeight: 800, color: theme.accentBlueText, marginBottom: '6px' }}>
-                  ¿Cómo usar tu Lista de Deseos?
-                </div>
-                Aquí podrás ordenar todos los deseos o compras que quieras hacer en un futuro según tu prioridad (1, 2, 3...) y ver cuánto suman en total para planificarlos mejor.
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {data.wishes.map((wish, idx) => {
-                  const rankStyle = getWishRankStyle(idx);
-                  return (
                     <div
-                      key={wish.id}
-                      draggable
-                      onDragStart={() => setDragIndex(idx)}
-                      onDragOver={(e) => {
-                        e.preventDefault();
-                        setDragOverIndex(idx);
-                      }}
-                      onDrop={() => {
-                        reorderWishes(dragIndex, idx);
-                        setDragIndex(null);
-                        setDragOverIndex(null);
-                      }}
-                      onDragEnd={() => {
-                        setDragIndex(null);
-                        setDragOverIndex(null);
-                      }}
                       style={{
-                        background: theme.card,
-                        border:
-                          dragOverIndex === idx
-                            ? `1.5px solid ${theme.accentBlue}`
-                            : `1px solid ${rankStyle.cardBorder}`,
-                        borderRadius: '15px',
-                        padding: '12px',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '10px',
-                        opacity: dragIndex === idx ? 0.72 : 1,
-                        transition: `transform 0.24s ${iosEase}, border-color 0.2s ${iosEase}`,
+                        padding: '5px 10px',
+                        borderRadius: '999px',
+                        backgroundColor: affordableCount > 0 ? 'rgba(16, 185, 129, 0.22)' : 'rgba(37, 99, 235, 0.24)',
+                        border: `1px solid ${affordableCount > 0 ? 'rgba(52, 211, 153, 0.55)' : 'rgba(147, 197, 253, 0.4)'}`,
+                        color: affordableCount > 0 ? '#34D399' : '#93C5FD',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        whiteSpace: 'nowrap',
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                        <div
-                          onTouchStart={(e) => handleTouchStartGrip(idx, e)}
-                          onTouchMove={handleTouchMoveGrip}
-                          onTouchEnd={handleTouchEndGrip}
-                          title="Mantén presionado y arrastra"
-                          style={{
-                            width: '28px',
-                            height: '38px',
-                            borderRadius: '8px',
-                            backgroundColor: theme.cardSubtle,
-                            color: theme.textSecondary,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            cursor: 'grab',
-                            touchAction: 'none',
-                            userSelect: 'none',
-                            flexShrink: 0,
-                            fontSize: '15px',
-                          }}
-                        >
-                          ⋮⋮
+                      {affordableCount > 0
+                        ? `Te alcanza para ${affordableCount}`
+                        : `${overallProgressPct}% cubierto`}
+                    </div>
+                  </div>
+
+                  {/* Barra global de respaldo disponible */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    <div
+                      style={{
+                        height: '10px',
+                        borderRadius: '999px',
+                        backgroundColor: 'rgba(15, 19, 26, 0.72)',
+                        overflow: 'hidden',
+                        border: '1px solid rgba(226, 232, 240, 0.16)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${overallProgressPct}%`,
+                          height: '100%',
+                          borderRadius: '999px',
+                          background:
+                            overallProgressPct >= 100
+                              ? 'linear-gradient(90deg, #10B981 0%, #34D399 100%)'
+                              : 'linear-gradient(90deg, #2563EB 0%, #60A5FA 100%)',
+                          transition: `width 0.55s ${iosEase}`,
+                        }}
+                      />
+                    </div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        fontSize: '11px',
+                        color: theme.availableMutedColor,
+                      }}
+                    >
+                      <span>Disponible hoy: {renderMoney(totalAvailable)}</span>
+                      <span>{overallProgressPct}% de todas tus metas</span>
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {wishFormAlert && (
+                <div
+                  className="ios-screen-enter"
+                  style={{
+                    backgroundColor: theme.dangerBg,
+                    border: `1px solid ${theme.danger}`,
+                    color: theme.danger,
+                    borderRadius: '12px',
+                    padding: '10px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                  }}
+                >
+                  {wishFormAlert}
+                </div>
+              )}
+
+              <form
+                onSubmit={handleAddWish}
+                style={{
+                  background: theme.card,
+                  border: `1px solid ${theme.border}`,
+                  borderRadius: '18px',
+                  padding: '14px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '10px',
+                }}
+              >
+                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: '8px' }}>
+                  <input
+                    type="text"
+                    placeholder="¿Qué quieres comprar? (Ej: Gafas)"
+                    value={wishName}
+                    onChange={(e) => {
+                      setWishName(e.target.value);
+                      if (wishFormAlert) setWishFormAlert('');
+                    }}
+                    style={baseInputStyle}
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    placeholder="Valor (Ej: 180.000)"
+                    value={wishPrice}
+                    onChange={(e) => {
+                      setWishPrice(formatMoneyInput(e.target.value));
+                      if (wishFormAlert) setWishFormAlert('');
+                    }}
+                    style={baseInputStyle}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  style={{
+                    width: '100%',
+                    padding: '12px',
+                    borderRadius: '12px',
+                    border: 'none',
+                    backgroundColor: theme.accentBlue,
+                    color: '#FFFFFF',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    boxShadow: '0 6px 16px rgba(37, 99, 235, 0.28)',
+                    transition: `transform 0.2s ${iosEase}`,
+                  }}
+                >
+                  + Agregar deseo
+                </button>
+              </form>
+
+              {data.wishes.length === 0 ? (
+                <div
+                  className="ios-screen-enter"
+                  style={{
+                    background: theme.card,
+                    border: `1.5px solid ${theme.accentBlue}`,
+                    borderRadius: '18px',
+                    padding: '18px',
+                    color: theme.textSecondary,
+                    fontSize: '12px',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <div style={{ fontSize: '15px', fontWeight: 800, color: theme.accentBlueText, marginBottom: '6px' }}>
+                    Tu tablero de metas y deseos
+                  </div>
+                  Agrega aquí lo que quieres comprarte y ordénalo por prioridad (#1, #2, #3...). Verás en tiempo real qué porcentaje de cada deseo ya cubres con tu plata disponible.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {data.wishes.map((wish, idx) => {
+                    const rankStyle = getWishRankStyle(idx);
+                    const priceNum = Math.max(1, Number(wish.price) || 0);
+                    const pctReady = Math.min(100, Math.round((totalAvailable / priceNum) * 100));
+                    const isAffordable = totalAvailable >= priceNum;
+                    const missingAmt = Math.max(0, priceNum - totalAvailable);
+
+                    return (
+                      <div
+                        key={wish.id}
+                        draggable
+                        onDragStart={() => setDragIndex(idx)}
+                        onDragOver={(e) => {
+                          e.preventDefault();
+                          setDragOverIndex(idx);
+                        }}
+                        onDrop={() => {
+                          reorderWishes(dragIndex, idx);
+                          setDragIndex(null);
+                          setDragOverIndex(null);
+                        }}
+                        onDragEnd={() => {
+                          setDragIndex(null);
+                          setDragOverIndex(null);
+                        }}
+                        className="debt-row-anim"
+                        style={{
+                          background: theme.card,
+                          border:
+                            dragOverIndex === idx
+                              ? `1.5px solid ${theme.accentBlue}`
+                              : isAffordable
+                              ? `1.5px solid ${theme.success}`
+                              : `1px solid ${rankStyle.cardBorder}`,
+                          borderRadius: '18px',
+                          padding: '14px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px',
+                          opacity: dragIndex === idx ? 0.72 : 1,
+                          transform: dragOverIndex === idx ? 'scale(1.015)' : 'scale(1)',
+                          boxShadow:
+                            idx === 0
+                              ? '0 8px 22px rgba(245, 158, 11, 0.14)'
+                              : '0 4px 12px rgba(0, 0, 0, 0.12)',
+                          transition: `all 0.28s ${iosEase}`,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                            <div
+                              onTouchStart={(e) => handleTouchStartGrip(idx, e)}
+                              onTouchMove={handleTouchMoveGrip}
+                              onTouchEnd={handleTouchEndGrip}
+                              title="Mantén presionado y arrastra"
+                              style={{
+                                width: '28px',
+                                height: '40px',
+                                borderRadius: '9px',
+                                backgroundColor: theme.cardSubtle,
+                                color: theme.textSecondary,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'grab',
+                                touchAction: 'none',
+                                userSelect: 'none',
+                                flexShrink: 0,
+                                fontSize: '15px',
+                              }}
+                            >
+                              ⋮⋮
+                            </div>
+
+                            <div
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '50%',
+                                backgroundColor: rankStyle.badgeBg,
+                                color: rankStyle.badgeColor,
+                                fontSize: '12px',
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                                boxShadow: '0 3px 8px rgba(0,0,0,0.2)',
+                              }}
+                            >
+                              #{idx + 1}
+                            </div>
+
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                <span
+                                  style={{
+                                    fontSize: '15px',
+                                    fontWeight: 800,
+                                    color: theme.textPrimary,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {wish.name}
+                                </span>
+                                {idx === 0 && (
+                                  <span
+                                    style={{
+                                      fontSize: '10px',
+                                      fontWeight: 800,
+                                      padding: '2px 7px',
+                                      borderRadius: '999px',
+                                      backgroundColor: theme.warningBg,
+                                      color: theme.warning,
+                                    }}
+                                  >
+                                    Prioridad 1
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ fontSize: '14px', fontWeight: 800, color: rankStyle.amountColor, marginTop: '2px' }}>
+                                {renderMoney(wish.price)}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => reorderWishes(idx, idx - 1)}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '8px',
+                                border: `1px solid ${theme.border}`,
+                                backgroundColor: theme.cardSubtle,
+                                color: idx === 0 ? theme.textMuted : theme.textPrimary,
+                                opacity: idx === 0 ? 0.35 : 1,
+                                cursor: idx === 0 ? 'default' : 'pointer',
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === data.wishes.length - 1}
+                              onClick={() => reorderWishes(idx, idx + 1)}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '8px',
+                                border: `1px solid ${theme.border}`,
+                                backgroundColor: theme.cardSubtle,
+                                color: idx === data.wishes.length - 1 ? theme.textMuted : theme.textPrimary,
+                                opacity: idx === data.wishes.length - 1 ? 0.35 : 1,
+                                cursor: idx === data.wishes.length - 1 ? 'default' : 'pointer',
+                              }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWishToDelete(wish)}
+                              style={{
+                                width: '28px',
+                                height: '28px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: theme.dangerBg,
+                                color: theme.danger,
+                                cursor: 'pointer',
+                                marginLeft: '2px',
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
 
-                        <div
-                          style={{
-                            width: '24px',
-                            height: '24px',
-                            borderRadius: '50%',
-                            backgroundColor: rankStyle.badgeBg,
-                            color: rankStyle.badgeColor,
-                            fontSize: '12px',
-                            fontWeight: 800,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            flexShrink: 0,
-                          }}
-                        >
-                          {idx + 1}
-                        </div>
-
-                        <div style={{ minWidth: 0 }}>
+                        {/* Barra de progreso individual del deseo según plata disponible */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                           <div
                             style={{
-                              fontSize: '14px',
-                              fontWeight: 700,
-                              color: theme.textPrimary,
+                              height: '7px',
+                              borderRadius: '999px',
+                              backgroundColor: theme.cardSubtle,
                               overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
                             }}
                           >
-                            {wish.name}
+                            <div
+                              style={{
+                                width: `${pctReady}%`,
+                                height: '100%',
+                                borderRadius: '999px',
+                                backgroundColor: isAffordable ? theme.success : rankStyle.amountColor,
+                                transition: `width 0.5s ${iosEase}`,
+                              }}
+                            />
                           </div>
-                          <div style={{ fontSize: '13px', fontWeight: 700, color: rankStyle.amountColor }}>
-                            {renderMoney(wish.price)}
+                          <div
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              fontSize: '11px',
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontWeight: 700,
+                                color: isAffordable ? theme.success : theme.textSecondary,
+                              }}
+                            >
+                              {isAffordable
+                                ? '✓ ¡Ya te alcanza con tu saldo disponible!'
+                                : `Te faltan ${renderMoney(missingAmt)}`}
+                            </span>
+                            <span style={{ fontWeight: 700, color: theme.textMuted }}>{pctReady}%</span>
                           </div>
                         </div>
                       </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => reorderWishes(idx, idx - 1)}
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '8px',
-                            border: `1px solid ${theme.border}`,
-                            backgroundColor: theme.cardSubtle,
-                            color: idx === 0 ? theme.textMuted : theme.textPrimary,
-                            opacity: idx === 0 ? 0.4 : 1,
-                            cursor: idx === 0 ? 'default' : 'pointer',
-                          }}
-                        >
-                          ↑
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === data.wishes.length - 1}
-                          onClick={() => reorderWishes(idx, idx + 1)}
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '8px',
-                            border: `1px solid ${theme.border}`,
-                            backgroundColor: theme.cardSubtle,
-                            color: idx === data.wishes.length - 1 ? theme.textMuted : theme.textPrimary,
-                            opacity: idx === data.wishes.length - 1 ? 0.4 : 1,
-                            cursor: idx === data.wishes.length - 1 ? 'default' : 'pointer',
-                          }}
-                        >
-                          ↓
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setWishToDelete(wish)}
-                          style={{
-                            width: '28px',
-                            height: '28px',
-                            borderRadius: '8px',
-                            border: 'none',
-                            backgroundColor: theme.dangerBg,
-                            color: theme.danger,
-                            cursor: 'pointer',
-                            marginLeft: '2px',
-                          }}
-                        >
-                          ✕
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ================= PESTAÑA CONFIGURACIÓN ================= */}
         {activeTab === 'config' && (
