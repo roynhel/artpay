@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 
-const APP_VERSION = 'v1.1.7';
+const APP_VERSION = 'v1.1.8';
 const STORAGE_KEY = 'artpay_persistent_data';
 const LEGACY_STORAGE_KEYS = [
   'artpay_data_v17',
@@ -928,6 +928,9 @@ export default function App() {
     return { ...DEFAULT_DATA, firstOpenedAt: new Date().toISOString() };
   });
 
+  const isDark = data.theme === 'system' ? systemPrefersDark : data.theme === 'dark';
+  const currency = data.currency || 'COP';
+
   const [systemPrefersDark, setSystemPrefersDark] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
@@ -1211,8 +1214,7 @@ export default function App() {
     }
   }, [data.accounts, subAccountId, debtPayAccountId, transferFromId, transferToId]);
 
-  const isDark = data.theme === 'system' ? systemPrefersDark : data.theme === 'dark';
-  const currency = data.currency || 'COP';
+
 
   useEffect(() => {
     const rootBg = isDark ? '#040507' : '#F4F6F9';
